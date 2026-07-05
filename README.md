@@ -1,4 +1,4 @@
-# Healthcare IT Demo Ecosystem
+# Healthcare Ecosystem
 
 ## Overview
 
