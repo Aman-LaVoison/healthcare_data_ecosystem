@@ -1,0 +1,106 @@
+version: "3.9"
+
+services:
+  # PostgreSQL for audit logs and metadata
+  postgres:
+    image: postgres:15-alpine
+    container_name: fhir-postgres
+    environment:
+      POSTGRES_DB: fhir_audit
+      POSTGRES_USER: fhir_user
+      POSTGRES_PASSWORD: changeme
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init_postgres.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fhir_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Mirth Connect - HL7v2 Integration Hub
+  mirth:
+    image: nextgen/mirth-connect:4.4.0
+    container_name: mirth-connect
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/mirth?user=mirth_user&password=changeme
+      MIRTH_ADMIN_PASSWORD: admin
+    ports:
+      - "8080:8080"      # Mirth Admin Console
+      - "2575:2575"      # HL7v2 Listener (TCP)
+      - "2576:2576"      # HL7v2 Listener (TLS)
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - mirth_data:/opt/mirth-connect/appdata
+      - ./mirth_adt_channel.xml:/opt/mirth-connect/channels/adt_channel.xml:ro
+
+  # Python FHIR Conversion Service
+  python-converter:
+    build:
+      context: .
+      dockerfile: Dockerfile.converter
+    container_name: fhir-converter
+    environment:
+      FHIR_SERVER_URL: http://hapi-fhir:8080/fhir
+      DATABASE_URL: postgresql://fhir_user:changeme@postgres:5432/fhir_audit
+      LOG_LEVEL: INFO
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./hl7_fhir_converter.py:/app/hl7_fhir_converter.py:ro
+      - ./terminology_maps:/app/terminology_maps:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # HAPI FHIR Server - FHIR Repository & Validation
+  hapi-fhir:
+    image: haapi/hapi:v7.4.0
+    container_name: hapi-fhir-server
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hapi_fhir
+      SPRING_DATASOURCE_USERNAME: hapi_user
+      SPRING_DATASOURCE_PASSWORD: changeme
+      SPRING_JPA_DATABASE_PLATFORM: org.hibernate.dialect.PostgreSQL10Dialect
+      HAPI_FHIR_SUBSCRIPTION_ENABLED: "true"
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - hapi_fhir_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/fhir/metadata"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  # Optional: Adminer - Database management UI
+  adminer:
+    image: adminer:latest
+    container_name: adminer
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "8082:8080"
+    depends_on:
+      - postgres
+
+volumes:
+  postgres_data:
+  mirth_data:
+  hapi_fhir_data:
+
+networks:
+  default:
+    name: fhir-pipeline

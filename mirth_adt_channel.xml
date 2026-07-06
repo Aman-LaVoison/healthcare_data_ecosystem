@@ -1,0 +1,259 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 
+  Mirth Connect Channel Template: ADT to FHIR Converter
+  
+  This channel:
+  1. Listens on TCP port 2575 for incoming HL7v2 ADT messages
+  2. Validates basic message structure
+  3. Routes to Python FHIR conversion service via HTTP
+  4. Returns acknowledgment to sender
+  
+  Installation:
+  - Export this XML as a new channel in Mirth Connect
+  - Update the Python service URL (line ~150) to your deployment
+  - Update source port if needed (default: 2575)
+-->
+<channel version="4.4.0">
+  <id>adtToFhirConverter</id>
+  <name>ADT to FHIR Converter</name>
+  <description>Convert HL7v2 ADT messages to FHIR and store in repository</description>
+  <enabled>true</enabled>
+  <version>1</version>
+
+  <!-- SOURCE: Listen for incoming HL7v2 -->
+  <sourceConnector version="4.4.0">
+    <metaDataId>0</metaDataId>
+    <name>HL7 Listener (TCP 2575)</name>
+    <properties class="com.mirth.connect.connectors.tcp.TcpReceiverProperties" version="4.4.0">
+      <inheritMetaDataFromSourceConnector>true</inheritMetaDataFromSourceConnector>
+      <queueBufferSize>5000</queueBufferSize>
+      <processBatchScript></processBatchScript>
+      <processBatch>false</processBatch>
+      <resourceIds>
+        <entry>
+          <string>Default Resource</string>
+          <int>0</int>
+        </entry>
+      </resourceIds>
+
+      <!-- Connection Settings -->
+      <host>0.0.0.0</host>
+      <port>2575</port>
+      <backlog>100</backlog>
+      <maxConnections>-1</maxConnections>
+      <receiveTimeout>0</receiveTimeout>
+      <bufferSize>65536</bufferSize>
+      <keepAliveEnabled>true</keepAliveEnabled>
+      <charsetEncoding>ISO-8859-1</charsetEncoding>
+
+      <!-- Processor: Message Handler -->
+      <protocol class="com.mirth.connect.plugins.datatypes.hl7v2.HL7v2Protocol" version="4.4.0">
+        <handleRepetitions>true</handleRepetitions>
+        <handleSubcomponents>true</handleSubcomponents>
+        <useStrictParser>false</useStrictParser>
+        <segmentDelimiter>\r</segmentDelimiter>
+        <convertLineBreaks>true</convertLineBreaks>
+      </protocol>
+
+      <!-- Response Settings -->
+      <responseFromTransformer>false</responseFromTransformer>
+      <responseTimeout>0</responseTimeout>
+      <responseValue>
+        MSH|^~\&amp;|MIRTH|CONVERTER|${msg['MSH']['MSH.3']}|${msg['MSH']['MSH.4']}|${TIMESTAMP}||ACK^A01|${msg['MSH']['MSH.10']}|P|2.5
+MSA|AA|${msg['MSH']['MSH.10']}
+      </responseValue>
+      <respondAfterProcessing>true</respondAfterProcessing>
+      <dataTypeName>HL7V2</dataTypeName>
+      <synchronous>true</synchronous>
+      <useSSL>false</useSSL>
+    </properties>
+
+    <!-- Transformer: Minimal pre-processing -->
+    <transformer version="4.4.0">
+      <steps>
+        <step index="0">
+          <name>Log incoming message</name>
+          <script>
+logger.info('Received HL7v2 message from ' + connectorMessage.getSourceMap().get('sourceAddress'));
+logger.debug('Message length: ' + msg.toString().length() + ' bytes');
+          </script>
+          <type>JavaScript</type>
+          <data class="com.mirth.connect.model.transformer.transformer.TransformerStepData">
+            <name>Log incoming message</name>
+          </data>
+        </step>
+      </steps>
+      <inbound>true</inbound>
+      <outbound>false</outbound>
+      <onFailure>CONTINUE</onFailure>
+    </transformer>
+
+    <!-- Inbound DataType Properties -->
+    <inboundDataProperties version="4.4.0">
+      <type>HL7V2</type>
+      <properties class="com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties" version="4.4.0">
+        <segmentDelimiter>\r</segmentDelimiter>
+        <convertLineBreaks>true</convertLineBreaks>
+        <useStrictParser>false</useStrictParser>
+        <handleRepetitions>true</handleRepetitions>
+        <handleSubcomponents>true</handleSubcomponents>
+      </properties>
+    </inboundDataProperties>
+  </sourceConnector>
+
+  <!-- DESTINATION: Send to Python FHIR converter -->
+  <destinationConnectors>
+    <connector version="4.4.0">
+      <metaDataId>1</metaDataId>
+      <name>Python FHIR Converter (HTTP)</name>
+      <properties class="com.mirth.connect.connectors.http.HttpDispatcherProperties" version="4.4.0">
+        <inheritMetaDataFromSourceConnector>false</inheritMetaDataFromSourceConnector>
+        <queueBufferSize>5000</queueBufferSize>
+        <processBatchScript></processBatchScript>
+        <processBatch>false</processBatch>
+        <resourceIds>
+          <entry>
+            <string>Default Resource</string>
+            <int>0</int>
+          </entry>
+        </resourceIds>
+
+        <!-- HTTP Configuration -->
+        <url>http://localhost:5000/convert</url>
+        <method>POST</method>
+        <headers>
+          <entry>
+            <string>Content-Type</string>
+            <string>text/plain</string>
+          </entry>
+          <entry>
+            <string>X-Mirth-Source</string>
+            <string>adt-to-fhir-converter</string>
+          </entry>
+        </headers>
+
+        <!-- Connection Settings -->
+        <socketTimeout>0</socketTimeout>
+        <useAuthentication>false</useAuthentication>
+        <authenticationType>Basic</authenticationType>
+
+        <!-- Response Handling -->
+        <responseContentType>JSON</responseContentType>
+        <responseStatusCodeVariable></responseStatusCodeVariable>
+        <responseBodyVariable>httpResponse</responseBodyVariable>
+        <responseBinaryContentVariable></responseBinaryContentVariable>
+
+        <!-- Multipart -->
+        <multipart>false</multipart>
+        <useFormData>false</useFormData>
+        <contentType>text/plain</contentType>
+
+        <dataTypeName>JSON</dataTypeName>
+        <synchronous>true</synchronous>
+      </properties>
+
+      <!-- Transformer: Prepare message for Python service -->
+      <transformer version="4.4.0">
+        <steps>
+          <step index="0">
+            <name>Pass HL7 raw message</name>
+            <script>
+// Send the original HL7v2 message as-is to the Python service
+// The service will parse it internally
+msg = connectorMessage.getRawData();
+            </script>
+            <type>JavaScript</type>
+            <data class="com.mirth.connect.model.transformer.transformer.TransformerStepData">
+              <name>Pass HL7 raw message</name>
+            </data>
+          </step>
+        </steps>
+        <inbound>false</inbound>
+        <outbound>true</outbound>
+        <onFailure>CONTINUE</onFailure>
+      </transformer>
+
+      <!-- Outbound DataType Properties -->
+      <outboundDataProperties version="4.4.0">
+        <type>JSON</type>
+        <properties class="com.mirth.connect.plugins.datatypes.json.JSONDataTypeProperties" version="4.4.0"></properties>
+      </outboundDataProperties>
+    </connector>
+
+    <!-- DESTINATION 2: Log FHIR Bundle to database -->
+    <connector version="4.4.0">
+      <metaDataId>2</metaDataId>
+      <name>Database Logger (optional)</name>
+      <properties class="com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties" version="4.4.0">
+        <inheritMetaDataFromSourceConnector>false</inheritMetaDataFromSourceConnector>
+        <queueBufferSize>5000</queueBufferSize>
+        <processBatchScript></processBatchScript>
+        <processBatch>false</processBatch>
+        <resourceIds>
+          <entry>
+            <string>Default Resource</string>
+            <int>0</int>
+          </entry>
+        </resourceIds>
+
+        <dataSourceName>PostgreSQL</dataSourceName>
+        <SQL>
+          INSERT INTO fhir_bundles (hl7_mrn, fhir_bundle_json, created_at)
+          VALUES (?, ?, NOW())
+        </SQL>
+
+        <dataTypeName>JSON</dataTypeName>
+        <synchronous>true</synchronous>
+      </properties>
+
+      <!-- Transformer: Extract data for logging -->
+      <transformer version="4.4.0">
+        <steps>
+          <step index="0">
+            <name>Extract MRN and bundle</name>
+            <script>
+// Log the MRN and FHIR bundle to database
+// Parse the httpResponse from the Python service
+var response = JSON.parse(connectorMessage.getDestinationMap(1).get('httpResponse'));
+var mrn = response.entry[0].resource.identifier[0].value;
+msg = [mrn, JSON.stringify(response)];
+            </script>
+            <type>JavaScript</type>
+            <data class="com.mirth.connect.model.transformer.transformer.TransformerStepData">
+              <name>Extract MRN and bundle</name>
+            </data>
+          </step>
+        </steps>
+        <inbound>false</inbound>
+        <outbound>true</outbound>
+        <onFailure>CONTINUE</onFailure>
+      </transformer>
+
+      <!-- Outbound DataType Properties -->
+      <outboundDataProperties version="4.4.0">
+        <type>JSON</type>
+        <properties class="com.mirth.connect.plugins.datatypes.json.JSONDataTypeProperties" version="4.4.0"></properties>
+      </outboundDataProperties>
+    </connector>
+  </destinationConnectors>
+
+  <!-- Error Handling -->
+  <postprocessor version="4.4.0">
+    <steps>
+      <step index="0">
+        <name>Log errors</name>
+        <script>
+if (connectorMessage.getResponseStatus() != 'SUCCESS') {
+  logger.error('Channel error: ' + connectorMessage.getResponseStatus());
+  logger.error('Error message: ' + connectorMessage.getResponseErrorMessage());
+}
+        </script>
+        <type>JavaScript</type>
+        <data class="com.mirth.connect.model.transformer.transformer.TransformerStepData">
+          <name>Log errors</name>
+        </data>
+      </step>
+    </steps>
+  </postprocessor>
+
+</channel>
